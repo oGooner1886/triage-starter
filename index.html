@@ -5,31 +5,227 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Входящие заявки</title>
   <style>
-    body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
-    textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
-    button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    body {
+      max-width: 42rem;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      font: 1rem/1.5 system-ui, -apple-system, sans-serif;
+      color: #1f2937;
+    }
+    h1 { margin-bottom: .25rem; }
+    .subtitle { margin-top: 0; color: #4b5563; font-size: .95rem; }
+    label { display: block; font-weight: 600; }
+    textarea {
+      box-sizing: border-box;
+      display: block;
+      width: 100%;
+      margin: .5rem 0 .75rem;
+      padding: .6rem .75rem;
+      font: inherit;
+      border: 1px solid #d1d5db;
+      border-radius: .375rem;
+      resize: vertical;
+    }
+    button {
+      padding: .5rem 1rem;
+      font: inherit;
+      font-weight: 500;
+      color: #fff;
+      background: #2563eb;
+      border: none;
+      border-radius: .375rem;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .6; cursor: wait; }
+    [hidden] { display: none !important; }
+    #result { margin-top: 1.5rem; }
+    .notice {
+      padding: .75rem 1rem;
+      border-radius: .375rem;
+      border: 1px solid transparent;
+      margin-bottom: 1rem;
+    }
+    .notice--ready {
+      background: #ecfdf5;
+      border-color: #a7f3d0;
+      color: #065f46;
+    }
+    .notice--manual {
+      background: #fffbeb;
+      border-color: #fcd34d;
+      color: #92400e;
+    }
+    .notice--error {
+      background: #fef2f2;
+      border-color: #fecaca;
+      color: #991b1b;
+    }
+    .notice--loading {
+      background: #f3f4f6;
+      border-color: #d1d5db;
+      color: #374151;
+    }
+    .card {
+      padding: 1rem;
+      border: 1px solid #e5e7eb;
+      border-radius: .5rem;
+      background: #f9fafb;
+    }
+    .field + .field { margin-top: .75rem; }
+    .field-label {
+      font-size: .85rem;
+      font-weight: 600;
+      color: #4b5563;
+      margin-bottom: .25rem;
+    }
+    .topic-badge {
+      display: inline-block;
+      padding: .15rem .55rem;
+      border-radius: 999px;
+      background: #dbeafe;
+      color: #1e40af;
+      font-weight: 600;
+      font-size: .9rem;
+    }
+    .draft-text {
+      margin: 0;
+      white-space: pre-wrap;
+      padding: .75rem;
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: .375rem;
+    }
   </style>
 </head>
 <body>
   <h1>Входящие заявки</h1>
-  <form>
+  <p class="subtitle">Введите текст заявки, чтобы определить тему и получить черновик ответа.</p>
+
+  <form id="triage-form" novalidate>
     <label for="message">Текст заявки</label>
-    <textarea id="message" rows="4"></textarea>
-    <button type="submit">Разобрать заявку</button>
+    <textarea id="message" rows="4" placeholder="Например: Подскажите, сколько стоит доставка в Казань?"></textarea>
+    <button id="submit-btn" type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+
+  <section id="result" aria-live="polite">
+    <div id="status-notice" class="notice" hidden></div>
+    <div id="triage-output" class="card" hidden>
+      <div class="field">
+        <div class="field-label">Тема</div>
+        <span id="topic-value" class="topic-badge"></span>
+      </div>
+      <div class="field">
+        <div class="field-label">Черновик ответа</div>
+        <p id="draft-value" class="draft-text"></p>
+      </div>
+    </div>
+  </section>
+
   <script type="module">
-    const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const TOPIC_LABELS = {
+      delivery: "Доставка (delivery)",
+      pricing: "Цена и стоимость (pricing)",
+      other: "Другое (other)",
+    };
+
+    const form = document.querySelector("#triage-form");
+    const messageInput = document.querySelector("#message");
+    const submitBtn = document.querySelector("#submit-btn");
+    const statusNotice = document.querySelector("#status-notice");
+    const triageOutput = document.querySelector("#triage-output");
+    const topicValue = document.querySelector("#topic-value");
+    const draftValue = document.querySelector("#draft-value");
+
+    let activeRequestId = 0;
+
+    function clearDraftOutput() {
+      topicValue.textContent = "";
+      draftValue.textContent = "";
+      triageOutput.hidden = true;
+    }
+
+    function showNotice(kind, text) {
+      statusNotice.className = `notice notice--${kind}`;
+      statusNotice.textContent = text;
+      statusNotice.hidden = false;
+    }
+
+    function renderReady(topic, draft) {
+      topicValue.textContent = TOPIC_LABELS[topic] ?? topic;
+      draftValue.textContent = draft;
+      triageOutput.hidden = false;
+      showNotice("ready", "Заявка разобрана. Проверьте тему и черновик перед отправкой клиенту.");
+    }
+
+    function renderManualReview(message) {
+      clearDraftOutput();
+      showNotice("manual", message);
+    }
+
+    function renderInputError(message) {
+      clearDraftOutput();
+      showNotice("error", message);
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      const requestId = ++activeRequestId;
+      submitBtn.disabled = true;
+      clearDraftOutput();
+      showNotice("loading", "Разбираем заявку…");
+
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: messageInput.value }),
+        });
+
+        if (requestId !== activeRequestId) return;
+
+        let data = null;
+        try {
+          data = await reply.json();
+        } catch {
+          data = null;
+        }
+
+        if (reply.status === 400 && data?.status === "invalid_input") {
+          renderInputError("Введите текст заявки: поле не может быть пустым.");
+          return;
+        }
+
+        if (
+          reply.ok &&
+          data?.status === "ready" &&
+          typeof data.topic === "string" &&
+          typeof data.draft === "string" &&
+          data.draft.trim().length > 0
+        ) {
+          renderReady(data.topic, data.draft);
+          return;
+        }
+
+        if (reply.ok && data?.status === "manual_review") {
+          renderManualReview(
+            "Требуется ручной разбор: AI-помощник не успел ответить или вернул некорректный результат. Предыдущий черновик очищен — подготовьте ответ клиенту вручную.",
+          );
+          return;
+        }
+
+        renderManualReview(
+          "Не удалось разобрать заявку автоматически. Предыдущий черновик очищен — обработайте заявку вручную.",
+        );
+      } catch {
+        if (requestId !== activeRequestId) return;
+        renderManualReview(
+          "Ошибка соединения с сервером. Предыдущий черновик очищен — обработайте заявку вручную.",
+        );
+      } finally {
+        if (requestId === activeRequestId) {
+          submitBtn.disabled = false;
+        }
+      }
     });
   </script>
 </body>
